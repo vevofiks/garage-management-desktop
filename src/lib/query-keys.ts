@@ -20,6 +20,8 @@ export const queryKeys = {
       filters: { q?: string; from?: string; to?: string; customerId?: number; status?: string; page?: number } = {}
     ) => ["invoices", "list", filters] as const,
     detail: (id: number) => ["invoices", "detail", id] as const,
+    statement: (customerId: number, month?: string) =>
+      ["invoices", "statement", customerId, month ?? ""] as const,
   },
   expenses: {
     all: ["expenses"] as const,

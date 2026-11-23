@@ -21,11 +21,13 @@ import {
   UserCogIcon,
   BarChart3Icon,
   SettingsIcon,
+  FileTextIcon,
 } from "lucide-react";
 
 const NAV_ITEMS = [
   { href: "/", label: "Dashboard", icon: LayoutDashboardIcon },
   { href: "/invoices", label: "Invoices", icon: ReceiptIcon },
+  { href: "/invoices/statement", label: "Statement", icon: FileTextIcon },
   { href: "/customers", label: "Customers", icon: UsersIcon },
   { href: "/expenses", label: "Expenses", icon: WalletIcon },
   { href: "/analytics", label: "Analytics", icon: BarChart3Icon },
@@ -114,12 +116,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   // Staff's portal is Customers + Billing + Expenses; admin is unrestricted.
   const visibleNavItems = NAV_ITEMS.filter((item) => {
     if (user?.role === "admin") return true;
-    return item.href === "/customers" || item.href === "/invoices" || item.href === "/expenses";
+    return (
+      item.href === "/customers" ||
+      item.href === "/invoices" ||
+      item.href === "/invoices/statement" ||
+      item.href === "/expenses"
+    );
   });
 
   return (
     <div className="flex min-h-screen">
-      <aside className="w-64 shrink-0 border-r border-border bg-sidebar text-sidebar-foreground">
+      <aside className="w-64 shrink-0 border-r border-border bg-sidebar text-sidebar-foreground print:hidden">
         <div className="flex flex-col items-center gap-2 border-b px-4 py-5">
           <Image
             src="/app-logo.png"
@@ -151,7 +158,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </nav>
       </aside>
       <div className="flex flex-1 flex-col">
-        <header className="flex h-12 items-center justify-between gap-3 border-b border-border px-4 text-sm text-muted-foreground">
+        <header className="flex h-12 items-center justify-between gap-3 border-b border-border px-4 text-sm text-muted-foreground print:hidden">
           <div className="flex items-center gap-2">
             <SyncStatusBadge />
           </div>
@@ -169,8 +176,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             )}
           </div>
         </header>
-        <main className="flex-1 p-6">
-          <div className="mx-auto w-full max-w-7xl">{children}</div>
+        <main className="flex-1 p-6 print:p-0">
+          <div className="mx-auto w-full max-w-7xl print:max-w-none print:p-0">{children}</div>
         </main>
       </div>
     </div>

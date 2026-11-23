@@ -9,10 +9,11 @@
     "dev:next": "next dev",
     "dev:electron": "wait-on http://localhost:3000 && electron .",
     "dev": "concurrently -k \"npm run dev:next\" \"npm run dev:electron\"",
-    "build": "next build",
+    "build": "next build --webpack",
     "build:electron": "node scripts/build-exe.js && electron-builder --win --publish never",
     "build:linux": "node scripts/build-exe.js && electron-builder --linux",
     "start": "next start",
+    "migrate:live": "node scripts/migrate-live-data.js",
     "reset-password": "node scripts/reset-admin-password.js",
     "lint": "eslint"
   },
@@ -70,7 +71,9 @@
     }
   },
   "dependencies": {
-    "electron-updater": "^6.8.9"
+    "electron-updater": "^6.8.9",
+    "html-to-image": "^1.11.13",
+    "jspdf": "^4.2.1"
   },
   "devDependencies": {
     "@base-ui/react": "^1.7.0",
