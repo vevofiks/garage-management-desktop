@@ -2,12 +2,18 @@
  * src/lib/sync.ts
  *
  * Offline-First Cloud Synchronization Engine.
- * Manages bidirectional sync between local SQLite and remote Neon PostgreSQL.
- * Local SQLite always serves immediate UI requests without latency.
+ * Bidirectional sync between local SQLite and remote Neon PostgreSQL.
+ * Local SQLite always serves immediate UI requests; Neon is updated when online.
  */
 
 import db, { getSetting, setSetting } from './db';
-import { getCloudPool, bootstrapCloudDatabase, testCloudConnection } from './cloud-db';
+import {
+  getCloudPool,
+  bootstrapCloudDatabase,
+  testCloudConnection,
+  resetCloudSchemaBootstrapFlag,
+} from './cloud-db';
+import { isCloudMigrationInProgress } from './migrate-from-cloud';
 
 export interface SyncResult {
   success: boolean;
@@ -24,7 +30,11 @@ export function getSyncStatus() {
   const lastSyncedAt = getSetting('last_synced_at', '');
   const lastSyncStatus = getSetting('last_sync_status', 'never');
   const lastSyncError = getSetting('last_sync_error', '');
-  const cloudUrl = getSetting('cloud_database_url', '') || process.env.CLOUD_DATABASE_URL || process.env.DATABASE_URL || '';
+  const cloudUrl =
+    getSetting('cloud_database_url', '') ||
+    process.env.CLOUD_DATABASE_URL ||
+    process.env.DATABASE_URL ||
+    '';
 
   let host = 'Neon Cloud';
   try {
@@ -37,7 +47,9 @@ export function getSyncStatus() {
   return {
     isSyncing,
     lastSyncedAt: lastSyncedAt || null,
-    status: isSyncing ? 'syncing' : (lastSyncStatus as 'synced' | 'syncing' | 'offline' | 'error' | 'never'),
+    status: isSyncing
+      ? 'syncing'
+      : (lastSyncStatus as 'synced' | 'syncing' | 'offline' | 'error' | 'never'),
     error: lastSyncError || null,
     cloudConfigured: Boolean(cloudUrl && cloudUrl.startsWith('postgres')),
     cloudUrlHost: host,
@@ -67,14 +79,42 @@ function ensureLocalColumns() {
   }
 }
 
+function toIso(value: unknown): string | null {
+  if (value == null) return null;
+  if (value instanceof Date) return value.toISOString();
+  return String(value);
+}
+
+function isRemoteNewer(remoteUpdatedAt: unknown, localUpdatedAt?: string | null): boolean {
+  if (!remoteUpdatedAt) return !localUpdatedAt;
+  if (!localUpdatedAt) return true;
+  return new Date(String(remoteUpdatedAt)).getTime() > new Date(localUpdatedAt).getTime();
+}
+
+function upsertSequence(table: string, maxId: number | null) {
+  if (!maxId) return;
+  try {
+    db.prepare(
+      "INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET seq = excluded.seq"
+    ).run(table, maxId);
+  } catch (_) {
+    try {
+      db.exec('CREATE TABLE IF NOT EXISTS sqlite_sequence(name TEXT PRIMARY KEY, seq INTEGER)');
+      db.prepare(
+        "INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET seq = excluded.seq"
+      ).run(table, maxId);
+    } catch (__) {}
+  }
+}
+
 export async function syncWithCloud(): Promise<SyncResult> {
-  if (isSyncing) {
+  if (isSyncing || isCloudMigrationInProgress()) {
     return {
       success: false,
       timestamp: new Date().toISOString(),
       pushedCount: 0,
       pulledCount: 0,
-      error: 'A synchronization operation is already in progress.',
+      error: 'A synchronization or migration operation is already in progress.',
     };
   }
 
@@ -84,10 +124,8 @@ export async function syncWithCloud(): Promise<SyncResult> {
   let pulledTotal = 0;
 
   try {
-    // 0. Ensure all local SQLite tables have sync tracking columns
     ensureLocalColumns();
 
-    // 1. Check cloud reachability
     const health = await testCloudConnection();
     if (!health.ok) {
       setSetting('last_sync_status', 'offline');
@@ -106,14 +144,15 @@ export async function syncWithCloud(): Promise<SyncResult> {
     const client = await pool.connect();
 
     try {
-      // 2. Ensure cloud database schema exists
+      // Always re-check/migrate Neon columns (legacy DBs may miss service_date, etc.)
+      resetCloudSchemaBootstrapFlag();
       await bootstrapCloudDatabase(client);
-
       await client.query('BEGIN');
 
-      // 3. PUSH local SQLite data -> Neon PostgreSQL
-      // Users
-      const localUsers = db.prepare('SELECT id, username, password, role, created_at, updated_at FROM users').all() as any[];
+      // PUSH local SQLite -> Neon
+      const localUsers = db
+        .prepare('SELECT id, username, password, role, created_at, updated_at FROM users')
+        .all() as any[];
       for (const u of localUsers) {
         await client.query(
           `INSERT INTO users (id, username, password, role, created_at, updated_at)
@@ -122,42 +161,50 @@ export async function syncWithCloud(): Promise<SyncResult> {
              username = EXCLUDED.username,
              password = EXCLUDED.password,
              role = EXCLUDED.role,
-             updated_at = EXCLUDED.updated_at`,
+             updated_at = EXCLUDED.updated_at
+           WHERE users.updated_at IS NULL OR EXCLUDED.updated_at IS NULL OR EXCLUDED.updated_at >= users.updated_at`,
           [u.id, u.username, u.password, u.role, u.created_at, u.updated_at || u.created_at]
         );
         pushedTotal++;
       }
 
-      // Expense Categories
-      const localCategories = db.prepare('SELECT id, name, created_at, updated_at FROM expense_categories').all() as any[];
+      const localCategories = db
+        .prepare('SELECT id, name, created_at, updated_at FROM expense_categories')
+        .all() as any[];
       for (const cat of localCategories) {
         await client.query(
           `INSERT INTO expense_categories (id, name, created_at, updated_at)
            VALUES ($1, $2, $3, $4)
            ON CONFLICT (id) DO UPDATE SET
              name = EXCLUDED.name,
-             updated_at = EXCLUDED.updated_at`,
+             updated_at = EXCLUDED.updated_at
+           WHERE expense_categories.updated_at IS NULL OR EXCLUDED.updated_at IS NULL OR EXCLUDED.updated_at >= expense_categories.updated_at`,
           [cat.id, cat.name, cat.created_at, cat.updated_at || cat.created_at]
         );
         pushedTotal++;
       }
 
-      // Predefined Services
-      const localServices = db.prepare('SELECT id, name, created_at, updated_at FROM predefined_services').all() as any[];
+      const localServices = db
+        .prepare('SELECT id, name, created_at, updated_at FROM predefined_services')
+        .all() as any[];
       for (const s of localServices) {
         await client.query(
           `INSERT INTO predefined_services (id, name, created_at, updated_at)
            VALUES ($1, $2, $3, $4)
            ON CONFLICT (id) DO UPDATE SET
              name = EXCLUDED.name,
-             updated_at = EXCLUDED.updated_at`,
+             updated_at = EXCLUDED.updated_at
+           WHERE predefined_services.updated_at IS NULL OR EXCLUDED.updated_at IS NULL OR EXCLUDED.updated_at >= predefined_services.updated_at`,
           [s.id, s.name, s.created_at, s.updated_at || s.created_at]
         );
         pushedTotal++;
       }
 
-      // Customers
-      const localCustomers = db.prepare('SELECT id, name, phone, address, vehicle_number, vehicle_model, created_at, updated_at FROM customers').all() as any[];
+      const localCustomers = db
+        .prepare(
+          'SELECT id, name, phone, address, vehicle_number, vehicle_model, created_at, updated_at FROM customers'
+        )
+        .all() as any[];
       for (const c of localCustomers) {
         await client.query(
           `INSERT INTO customers (id, name, phone, address, vehicle_number, vehicle_model, created_at, updated_at)
@@ -168,14 +215,27 @@ export async function syncWithCloud(): Promise<SyncResult> {
              address = EXCLUDED.address,
              vehicle_number = EXCLUDED.vehicle_number,
              vehicle_model = EXCLUDED.vehicle_model,
-             updated_at = EXCLUDED.updated_at`,
-          [c.id, c.name, c.phone, c.address, c.vehicle_number, c.vehicle_model, c.created_at, c.updated_at || c.created_at]
+             updated_at = EXCLUDED.updated_at
+           WHERE customers.updated_at IS NULL OR EXCLUDED.updated_at IS NULL OR EXCLUDED.updated_at >= customers.updated_at`,
+          [
+            c.id,
+            c.name,
+            c.phone,
+            c.address,
+            c.vehicle_number,
+            c.vehicle_model,
+            c.created_at,
+            c.updated_at || c.created_at,
+          ]
         );
         pushedTotal++;
       }
 
-      // Vehicles
-      const localVehicles = db.prepare('SELECT id, customer_id, vehicle_number, vehicle_model, created_at, updated_at FROM vehicles').all() as any[];
+      const localVehicles = db
+        .prepare(
+          'SELECT id, customer_id, vehicle_number, vehicle_model, created_at, updated_at FROM vehicles'
+        )
+        .all() as any[];
       for (const v of localVehicles) {
         await client.query(
           `INSERT INTO vehicles (id, customer_id, vehicle_number, vehicle_model, created_at, updated_at)
@@ -184,18 +244,33 @@ export async function syncWithCloud(): Promise<SyncResult> {
              customer_id = EXCLUDED.customer_id,
              vehicle_number = EXCLUDED.vehicle_number,
              vehicle_model = EXCLUDED.vehicle_model,
-             updated_at = EXCLUDED.updated_at`,
-          [v.id, v.customer_id, v.vehicle_number, v.vehicle_model, v.created_at, v.updated_at || v.created_at]
+             updated_at = EXCLUDED.updated_at
+           WHERE vehicles.updated_at IS NULL OR EXCLUDED.updated_at IS NULL OR EXCLUDED.updated_at >= vehicles.updated_at`,
+          [
+            v.id,
+            v.customer_id,
+            v.vehicle_number,
+            v.vehicle_model,
+            v.created_at,
+            v.updated_at || v.created_at,
+          ]
         );
         pushedTotal++;
       }
 
-      // Invoices
-      const localInvoices = db.prepare('SELECT id, customer_id, vehicle_id, notes, total_amount, paid_amount, payment_status, payment_method, payment_method_note, service_date, created_at, updated_at FROM invoices').all() as any[];
+      const localInvoices = db
+        .prepare(
+          `SELECT id, customer_id, vehicle_id, notes, total_amount, paid_amount, payment_status,
+                  payment_method, payment_method_note, service_date, created_at, updated_at
+           FROM invoices`
+        )
+        .all() as any[];
       for (const inv of localInvoices) {
         await client.query(
-          `INSERT INTO invoices (id, customer_id, vehicle_id, notes, total_amount, paid_amount, payment_status, payment_method, payment_method_note, service_date, created_at, updated_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+          `INSERT INTO invoices (
+             id, customer_id, vehicle_id, notes, total_amount, paid_amount, payment_status,
+             payment_method, payment_method_note, service_date, created_at, updated_at
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
            ON CONFLICT (id) DO UPDATE SET
              customer_id = EXCLUDED.customer_id,
              vehicle_id = EXCLUDED.vehicle_id,
@@ -206,7 +281,8 @@ export async function syncWithCloud(): Promise<SyncResult> {
              payment_method = EXCLUDED.payment_method,
              payment_method_note = EXCLUDED.payment_method_note,
              service_date = EXCLUDED.service_date,
-             updated_at = EXCLUDED.updated_at`,
+             updated_at = EXCLUDED.updated_at
+           WHERE invoices.updated_at IS NULL OR EXCLUDED.updated_at IS NULL OR EXCLUDED.updated_at >= invoices.updated_at`,
           [
             inv.id,
             inv.customer_id,
@@ -225,8 +301,9 @@ export async function syncWithCloud(): Promise<SyncResult> {
         pushedTotal++;
       }
 
-      // Invoice Items
-      const localItems = db.prepare('SELECT id, invoice_id, description, type, amount, updated_at FROM invoice_items').all() as any[];
+      const localItems = db
+        .prepare('SELECT id, invoice_id, description, type, amount, updated_at FROM invoice_items')
+        .all() as any[];
       for (const itm of localItems) {
         await client.query(
           `INSERT INTO invoice_items (id, invoice_id, description, type, amount, updated_at)
@@ -236,14 +313,25 @@ export async function syncWithCloud(): Promise<SyncResult> {
              description = EXCLUDED.description,
              type = EXCLUDED.type,
              amount = EXCLUDED.amount,
-             updated_at = EXCLUDED.updated_at`,
-          [itm.id, itm.invoice_id, itm.description, itm.type, itm.amount, itm.updated_at || new Date().toISOString()]
+             updated_at = EXCLUDED.updated_at
+           WHERE invoice_items.updated_at IS NULL OR EXCLUDED.updated_at IS NULL OR EXCLUDED.updated_at >= invoice_items.updated_at`,
+          [
+            itm.id,
+            itm.invoice_id,
+            itm.description,
+            itm.type,
+            itm.amount,
+            itm.updated_at || nowStr,
+          ]
         );
         pushedTotal++;
       }
 
-      // Expenses
-      const localExpenses = db.prepare('SELECT id, category_id, amount, notes, date, created_at, updated_at FROM expenses').all() as any[];
+      const localExpenses = db
+        .prepare(
+          'SELECT id, category_id, amount, notes, date, created_at, updated_at FROM expenses'
+        )
+        .all() as any[];
       for (const exp of localExpenses) {
         await client.query(
           `INSERT INTO expenses (id, category_id, amount, notes, date, created_at, updated_at)
@@ -253,14 +341,24 @@ export async function syncWithCloud(): Promise<SyncResult> {
              amount = EXCLUDED.amount,
              notes = EXCLUDED.notes,
              date = EXCLUDED.date,
-             updated_at = EXCLUDED.updated_at`,
-          [exp.id, exp.category_id, exp.amount, exp.notes, exp.date, exp.created_at, exp.updated_at || exp.created_at]
+             updated_at = EXCLUDED.updated_at
+           WHERE expenses.updated_at IS NULL OR EXCLUDED.updated_at IS NULL OR EXCLUDED.updated_at >= expenses.updated_at`,
+          [
+            exp.id,
+            exp.category_id,
+            exp.amount,
+            exp.notes,
+            exp.date,
+            exp.created_at,
+            exp.updated_at || exp.created_at,
+          ]
         );
         pushedTotal++;
       }
 
-      // Audit Logs (Append only)
-      const localLogs = db.prepare('SELECT id, user_id, username, action, description, created_at FROM audit_logs').all() as any[];
+      const localLogs = db
+        .prepare('SELECT id, user_id, username, action, description, created_at FROM audit_logs')
+        .all() as any[];
       for (const lg of localLogs) {
         await client.query(
           `INSERT INTO audit_logs (id, user_id, username, action, description, created_at)
@@ -271,22 +369,26 @@ export async function syncWithCloud(): Promise<SyncResult> {
         pushedTotal++;
       }
 
-      // Settings (excluding local sync counters)
-      const localSettings = db.prepare("SELECT key, value, updated_at FROM settings WHERE key NOT IN ('last_synced_at', 'last_sync_status', 'last_sync_error', 'last_weekly_backup_at')").all() as any[];
+      const localSettings = db
+        .prepare(
+          `SELECT key, value, updated_at FROM settings
+           WHERE key NOT IN ('last_synced_at', 'last_sync_status', 'last_sync_error', 'last_weekly_backup_at', 'cloud_database_url')`
+        )
+        .all() as any[];
       for (const stg of localSettings) {
         await client.query(
           `INSERT INTO settings (key, value, updated_at)
            VALUES ($1, $2, $3)
            ON CONFLICT (key) DO UPDATE SET
              value = EXCLUDED.value,
-             updated_at = EXCLUDED.updated_at`,
-          [stg.key, stg.value, stg.updated_at || new Date().toISOString()]
+             updated_at = EXCLUDED.updated_at
+           WHERE settings.updated_at IS NULL OR EXCLUDED.updated_at IS NULL OR EXCLUDED.updated_at >= settings.updated_at`,
+          [stg.key, stg.value, stg.updated_at || nowStr]
         );
         pushedTotal++;
       }
 
-      // Adjust PostgreSQL sequences so auto-increments continue smoothly
-      const tablesToSequence = [
+      for (const tbl of [
         'users',
         'customers',
         'vehicles',
@@ -296,8 +398,7 @@ export async function syncWithCloud(): Promise<SyncResult> {
         'expense_categories',
         'predefined_services',
         'audit_logs',
-      ];
-      for (const tbl of tablesToSequence) {
+      ]) {
         await client.query(`
           SELECT setval(pg_get_serial_sequence('${tbl}', 'id'), COALESCE((SELECT MAX(id) FROM ${tbl}), 1), true)
           WHERE pg_get_serial_sequence('${tbl}', 'id') IS NOT NULL;
@@ -306,10 +407,102 @@ export async function syncWithCloud(): Promise<SyncResult> {
 
       await client.query('COMMIT');
 
-      // 4. PULL remote PostgreSQL updates -> Local SQLite (Bidirectional)
-      // Check if remote Postgres has any records that don't exist locally or are newer
+      // PULL Neon -> local SQLite (last-write-wins by updated_at)
+      db.pragma('foreign_keys = OFF');
+
+      const remoteUsers = (await client.query('SELECT * FROM users')).rows;
+      const upsertUser = db.prepare(`
+        INSERT INTO users (id, username, password, role, created_at, updated_at)
+        VALUES (@id, @username, @password, @role, @created_at, @updated_at)
+        ON CONFLICT(id) DO UPDATE SET
+          username = excluded.username,
+          password = excluded.password,
+          role = excluded.role,
+          created_at = excluded.created_at,
+          updated_at = excluded.updated_at
+      `);
+      for (const ru of remoteUsers) {
+        const local = db.prepare('SELECT id, updated_at FROM users WHERE id = ?').get(ru.id) as
+          | { id: number; updated_at?: string }
+          | undefined;
+        if (!local || isRemoteNewer(ru.updated_at, local.updated_at)) {
+          const byName = db.prepare('SELECT id FROM users WHERE username = ?').get(ru.username) as
+            | { id: number }
+            | undefined;
+          if (byName && Number(byName.id) !== Number(ru.id)) {
+            db.prepare('DELETE FROM sessions WHERE user_id = ?').run(byName.id);
+            db.prepare('DELETE FROM users WHERE id = ?').run(byName.id);
+          }
+          upsertUser.run({
+            id: Number(ru.id),
+            username: ru.username,
+            password: ru.password,
+            role: ru.role,
+            created_at: toIso(ru.created_at),
+            updated_at: toIso(ru.updated_at),
+          });
+          pulledTotal++;
+        }
+      }
+
+      const remoteCategories = (await client.query('SELECT * FROM expense_categories')).rows;
+      const upsertCategory = db.prepare(`
+        INSERT INTO expense_categories (id, name, created_at, updated_at)
+        VALUES (@id, @name, @created_at, @updated_at)
+        ON CONFLICT(id) DO UPDATE SET
+          name = excluded.name,
+          created_at = excluded.created_at,
+          updated_at = excluded.updated_at
+      `);
+      for (const rc of remoteCategories) {
+        const local = db
+          .prepare('SELECT id, updated_at FROM expense_categories WHERE id = ?')
+          .get(rc.id) as { id: number; updated_at?: string } | undefined;
+        if (!local || isRemoteNewer(rc.updated_at, local.updated_at)) {
+          db.prepare('DELETE FROM expense_categories WHERE name = ? AND id != ?').run(
+            rc.name,
+            Number(rc.id)
+          );
+          upsertCategory.run({
+            id: Number(rc.id),
+            name: rc.name,
+            created_at: toIso(rc.created_at),
+            updated_at: toIso(rc.updated_at),
+          });
+          pulledTotal++;
+        }
+      }
+
+      const remoteServices = (await client.query('SELECT * FROM predefined_services')).rows;
+      const upsertService = db.prepare(`
+        INSERT INTO predefined_services (id, name, created_at, updated_at)
+        VALUES (@id, @name, @created_at, @updated_at)
+        ON CONFLICT(id) DO UPDATE SET
+          name = excluded.name,
+          created_at = excluded.created_at,
+          updated_at = excluded.updated_at
+      `);
+      for (const rs of remoteServices) {
+        const local = db
+          .prepare('SELECT id, updated_at FROM predefined_services WHERE id = ?')
+          .get(rs.id) as { id: number; updated_at?: string } | undefined;
+        if (!local || isRemoteNewer(rs.updated_at, local.updated_at)) {
+          db.prepare('DELETE FROM predefined_services WHERE name = ? AND id != ?').run(
+            rs.name,
+            Number(rs.id)
+          );
+          upsertService.run({
+            id: Number(rs.id),
+            name: rs.name,
+            created_at: toIso(rs.created_at),
+            updated_at: toIso(rs.updated_at),
+          });
+          pulledTotal++;
+        }
+      }
+
       const remoteCustomers = (await client.query('SELECT * FROM customers')).rows;
-      const insertCustomerSql = db.prepare(`
+      const upsertCustomer = db.prepare(`
         INSERT INTO customers (id, name, phone, address, vehicle_number, vehicle_model, created_at, updated_at)
         VALUES (@id, @name, @phone, @address, @vehicle_number, @vehicle_model, @created_at, @updated_at)
         ON CONFLICT(id) DO UPDATE SET
@@ -318,31 +511,65 @@ export async function syncWithCloud(): Promise<SyncResult> {
           address = excluded.address,
           vehicle_number = excluded.vehicle_number,
           vehicle_model = excluded.vehicle_model,
+          created_at = excluded.created_at,
           updated_at = excluded.updated_at
       `);
-
       for (const rc of remoteCustomers) {
-        const local = db.prepare('SELECT id, updated_at FROM customers WHERE id = ?').get(rc.id) as { id: number; updated_at?: string } | undefined;
-        if (!local || (rc.updated_at && (!local.updated_at || new Date(rc.updated_at) > new Date(local.updated_at)))) {
-          insertCustomerSql.run({
+        const local = db.prepare('SELECT id, updated_at FROM customers WHERE id = ?').get(rc.id) as
+          | { id: number; updated_at?: string }
+          | undefined;
+        if (!local || isRemoteNewer(rc.updated_at, local.updated_at)) {
+          upsertCustomer.run({
             id: Number(rc.id),
             name: rc.name,
             phone: rc.phone,
             address: rc.address,
             vehicle_number: rc.vehicle_number,
             vehicle_model: rc.vehicle_model,
-            created_at: rc.created_at instanceof Date ? rc.created_at.toISOString() : rc.created_at,
-            updated_at: rc.updated_at instanceof Date ? rc.updated_at.toISOString() : rc.updated_at,
+            created_at: toIso(rc.created_at),
+            updated_at: toIso(rc.updated_at),
           });
           pulledTotal++;
         }
       }
 
-      // Pull Invoices
+      const remoteVehicles = (await client.query('SELECT * FROM vehicles')).rows;
+      const upsertVehicle = db.prepare(`
+        INSERT INTO vehicles (id, customer_id, vehicle_number, vehicle_model, created_at, updated_at)
+        VALUES (@id, @customer_id, @vehicle_number, @vehicle_model, @created_at, @updated_at)
+        ON CONFLICT(id) DO UPDATE SET
+          customer_id = excluded.customer_id,
+          vehicle_number = excluded.vehicle_number,
+          vehicle_model = excluded.vehicle_model,
+          created_at = excluded.created_at,
+          updated_at = excluded.updated_at
+      `);
+      for (const rv of remoteVehicles) {
+        const local = db.prepare('SELECT id, updated_at FROM vehicles WHERE id = ?').get(rv.id) as
+          | { id: number; updated_at?: string }
+          | undefined;
+        if (!local || isRemoteNewer(rv.updated_at, local.updated_at)) {
+          upsertVehicle.run({
+            id: Number(rv.id),
+            customer_id: Number(rv.customer_id),
+            vehicle_number: rv.vehicle_number,
+            vehicle_model: rv.vehicle_model,
+            created_at: toIso(rv.created_at),
+            updated_at: toIso(rv.updated_at),
+          });
+          pulledTotal++;
+        }
+      }
+
       const remoteInvoices = (await client.query('SELECT * FROM invoices')).rows;
-      const insertInvoiceSql = db.prepare(`
-        INSERT INTO invoices (id, customer_id, vehicle_id, notes, total_amount, paid_amount, payment_status, payment_method, payment_method_note, service_date, created_at, updated_at)
-        VALUES (@id, @customer_id, @vehicle_id, @notes, @total_amount, @paid_amount, @payment_status, @payment_method, @payment_method_note, @service_date, @created_at, @updated_at)
+      const upsertInvoice = db.prepare(`
+        INSERT INTO invoices (
+          id, customer_id, vehicle_id, notes, total_amount, paid_amount, payment_status,
+          payment_method, payment_method_note, service_date, created_at, updated_at
+        ) VALUES (
+          @id, @customer_id, @vehicle_id, @notes, @total_amount, @paid_amount, @payment_status,
+          @payment_method, @payment_method_note, @service_date, @created_at, @updated_at
+        )
         ON CONFLICT(id) DO UPDATE SET
           customer_id = excluded.customer_id,
           vehicle_id = excluded.vehicle_id,
@@ -353,13 +580,15 @@ export async function syncWithCloud(): Promise<SyncResult> {
           payment_method = excluded.payment_method,
           payment_method_note = excluded.payment_method_note,
           service_date = excluded.service_date,
+          created_at = excluded.created_at,
           updated_at = excluded.updated_at
       `);
-
       for (const ri of remoteInvoices) {
-        const local = db.prepare('SELECT id, updated_at FROM invoices WHERE id = ?').get(ri.id) as { id: number; updated_at?: string } | undefined;
-        if (!local || (ri.updated_at && (!local.updated_at || new Date(ri.updated_at) > new Date(local.updated_at)))) {
-          insertInvoiceSql.run({
+        const local = db.prepare('SELECT id, updated_at FROM invoices WHERE id = ?').get(ri.id) as
+          | { id: number; updated_at?: string }
+          | undefined;
+        if (!local || isRemoteNewer(ri.updated_at, local.updated_at)) {
+          upsertInvoice.run({
             id: Number(ri.id),
             customer_id: Number(ri.customer_id),
             vehicle_id: ri.vehicle_id ? Number(ri.vehicle_id) : null,
@@ -370,26 +599,143 @@ export async function syncWithCloud(): Promise<SyncResult> {
             payment_method: ri.payment_method,
             payment_method_note: ri.payment_method_note,
             service_date: ri.service_date,
-            created_at: ri.created_at instanceof Date ? ri.created_at.toISOString() : ri.created_at,
-            updated_at: ri.updated_at instanceof Date ? ri.updated_at.toISOString() : ri.updated_at,
+            created_at: toIso(ri.created_at),
+            updated_at: toIso(ri.updated_at),
           });
           pulledTotal++;
         }
       }
 
-      // Update SQLite sequences
-      try {
-        const localMaxCustomer = (db.prepare('SELECT MAX(id) as max_id FROM customers').get() as { max_id: number | null }).max_id;
-        if (localMaxCustomer) {
-          db.prepare("INSERT INTO sqlite_sequence (name, seq) VALUES ('customers', ?) ON CONFLICT(name) DO UPDATE SET seq = excluded.seq").run(localMaxCustomer);
+      const remoteItems = (await client.query('SELECT * FROM invoice_items')).rows;
+      const upsertItem = db.prepare(`
+        INSERT INTO invoice_items (id, invoice_id, description, type, amount, updated_at)
+        VALUES (@id, @invoice_id, @description, @type, @amount, @updated_at)
+        ON CONFLICT(id) DO UPDATE SET
+          invoice_id = excluded.invoice_id,
+          description = excluded.description,
+          type = excluded.type,
+          amount = excluded.amount,
+          updated_at = excluded.updated_at
+      `);
+      for (const ri of remoteItems) {
+        const local = db
+          .prepare('SELECT id, updated_at FROM invoice_items WHERE id = ?')
+          .get(ri.id) as { id: number; updated_at?: string } | undefined;
+        if (!local || isRemoteNewer(ri.updated_at, local.updated_at)) {
+          let type = String(ri.type ?? 'labor');
+          if (type === 'tax') type = 'labor';
+          upsertItem.run({
+            id: Number(ri.id),
+            invoice_id: Number(ri.invoice_id),
+            description: ri.description,
+            type,
+            amount: Number(ri.amount),
+            updated_at: toIso(ri.updated_at),
+          });
+          pulledTotal++;
         }
-        const localMaxInvoice = (db.prepare('SELECT MAX(id) as max_id FROM invoices').get() as { max_id: number | null }).max_id;
-        if (localMaxInvoice) {
-          db.prepare("INSERT INTO sqlite_sequence (name, seq) VALUES ('invoices', ?) ON CONFLICT(name) DO UPDATE SET seq = excluded.seq").run(localMaxInvoice);
-        }
-      } catch (_) {}
+      }
 
-      // Update sync tracking
+      const remoteExpenses = (await client.query('SELECT * FROM expenses')).rows;
+      const upsertExpense = db.prepare(`
+        INSERT INTO expenses (id, category_id, amount, notes, date, created_at, updated_at)
+        VALUES (@id, @category_id, @amount, @notes, @date, @created_at, @updated_at)
+        ON CONFLICT(id) DO UPDATE SET
+          category_id = excluded.category_id,
+          amount = excluded.amount,
+          notes = excluded.notes,
+          date = excluded.date,
+          created_at = excluded.created_at,
+          updated_at = excluded.updated_at
+      `);
+      for (const re of remoteExpenses) {
+        const local = db.prepare('SELECT id, updated_at FROM expenses WHERE id = ?').get(re.id) as
+          | { id: number; updated_at?: string }
+          | undefined;
+        if (!local || isRemoteNewer(re.updated_at, local.updated_at)) {
+          upsertExpense.run({
+            id: Number(re.id),
+            category_id: re.category_id == null ? null : Number(re.category_id),
+            amount: Number(re.amount),
+            notes: re.notes,
+            date: re.date,
+            created_at: toIso(re.created_at),
+            updated_at: toIso(re.updated_at),
+          });
+          pulledTotal++;
+        }
+      }
+
+      const remoteLogs = (await client.query('SELECT * FROM audit_logs')).rows;
+      const upsertLog = db.prepare(`
+        INSERT INTO audit_logs (id, user_id, username, action, description, created_at)
+        VALUES (@id, @user_id, @username, @action, @description, @created_at)
+        ON CONFLICT(id) DO NOTHING
+      `);
+      for (const rl of remoteLogs) {
+        const local = db.prepare('SELECT id FROM audit_logs WHERE id = ?').get(rl.id);
+        if (!local) {
+          upsertLog.run({
+            id: Number(rl.id),
+            user_id: rl.user_id == null ? null : Number(rl.user_id),
+            username: rl.username,
+            action: rl.action,
+            description: rl.description,
+            created_at: toIso(rl.created_at),
+          });
+          pulledTotal++;
+        }
+      }
+
+      const remoteSettings = (await client.query('SELECT * FROM settings')).rows;
+      const skipSettings = new Set([
+        'last_synced_at',
+        'last_sync_status',
+        'last_sync_error',
+        'last_weekly_backup_at',
+        'cloud_database_url',
+      ]);
+      const upsertSetting = db.prepare(`
+        INSERT INTO settings (key, value, updated_at)
+        VALUES (@key, @value, @updated_at)
+        ON CONFLICT(key) DO UPDATE SET
+          value = excluded.value,
+          updated_at = excluded.updated_at
+      `);
+      for (const rs of remoteSettings) {
+        if (skipSettings.has(rs.key)) continue;
+        const local = db.prepare('SELECT key, updated_at FROM settings WHERE key = ?').get(rs.key) as
+          | { key: string; updated_at?: string }
+          | undefined;
+        if (!local || isRemoteNewer(rs.updated_at, local.updated_at)) {
+          upsertSetting.run({
+            key: rs.key,
+            value: String(rs.value ?? ''),
+            updated_at: toIso(rs.updated_at),
+          });
+          pulledTotal++;
+        }
+      }
+
+      for (const table of [
+        'users',
+        'customers',
+        'vehicles',
+        'invoices',
+        'invoice_items',
+        'expenses',
+        'expense_categories',
+        'predefined_services',
+        'audit_logs',
+      ]) {
+        const maxRow = db.prepare(`SELECT MAX(id) as max_id FROM ${table}`).get() as {
+          max_id: number | null;
+        };
+        upsertSequence(table, maxRow.max_id);
+      }
+
+      db.pragma('foreign_keys = ON');
+
       setSetting('last_synced_at', nowStr);
       setSetting('last_sync_status', 'synced');
       setSetting('last_sync_error', '');
@@ -402,6 +748,9 @@ export async function syncWithCloud(): Promise<SyncResult> {
       };
     } catch (err: unknown) {
       await client.query('ROLLBACK').catch(() => {});
+      try {
+        db.pragma('foreign_keys = ON');
+      } catch (_) {}
       throw err;
     } finally {
       client.release();
@@ -409,6 +758,9 @@ export async function syncWithCloud(): Promise<SyncResult> {
   } catch (err: unknown) {
     const errMsg = err instanceof Error ? err.message : String(err);
     console.error('[SYNC ERROR]:', errMsg);
+    if (/does not exist|undefined column/i.test(errMsg)) {
+      resetCloudSchemaBootstrapFlag();
+    }
     setSetting('last_sync_status', 'error');
     setSetting('last_sync_error', errMsg);
     return {

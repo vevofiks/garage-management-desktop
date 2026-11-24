@@ -2,7 +2,7 @@
 
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { DatabaseIcon, DownloadIcon, Trash2Icon, RefreshCwIcon, Loader2, ShieldCheckIcon, CloudIcon, CheckCircle2Icon, AlertCircleIcon, GlobeIcon } from "lucide-react";
+import { DatabaseIcon, DownloadIcon, Trash2Icon, RefreshCwIcon, Loader2, ShieldCheckIcon, CloudIcon, CheckCircle2Icon, AlertCircleIcon, CloudDownloadIcon } from "lucide-react";
 import { apiClient, ApiError } from "@/lib/api-client";
 import { formatBytes, formatDate } from "@/lib/format";
 import { useRequireRole } from "@/hooks/use-auth";
@@ -12,6 +12,17 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { AppUpdateCard } from "@/components/app-update-card";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
 import {
   Table,
   TableBody,
@@ -36,7 +47,7 @@ type BackupSettingsData = {
 export default function SettingsPage() {
   const { isAllowed, isLoading: isAuthLoading } = useRequireRole("admin");
   const queryClient = useQueryClient();
-  const { status, isSyncing, lastSyncedAt, syncNow, cloudUrlHost } = useSync();
+  const { status, isSyncing, isMigrating, lastSyncedAt, syncNow, migrateFromNeon, cloudUrlHost, cloudConfigured, isOnline } = useSync();
 
   const { data, isLoading } = useQuery<BackupSettingsData>({
     queryKey: ["settings", "backup"],
@@ -96,12 +107,12 @@ export default function SettingsPage() {
               <CardTitle>Cloud Database Synchronization</CardTitle>
             </div>
             <CardDescription className="mt-1">
-              Offline-first synchronization with remote Neon PostgreSQL cloud database.
+              When this desktop app is online, local garage data is automatically synchronized with Neon.
             </CardDescription>
           </div>
           <Button
             onClick={() => syncNow()}
-            disabled={isSyncing}
+            disabled={isSyncing || isMigrating || !cloudConfigured || !isOnline}
           >
             <RefreshCwIcon className={`size-4 ${isSyncing ? "animate-spin" : ""}`} />
             {isSyncing ? "Synchronizing..." : "Sync Now"}
@@ -149,7 +160,9 @@ export default function SettingsPage() {
             </div>
           </div>
           <p className="text-xs text-muted-foreground leading-relaxed">
-            <strong>Offline Guarantee:</strong> Invoices, customers, and expenses are saved to local high-speed storage first, ensuring instantaneous operations even if your internet connection is down. When internet connectivity is present, data automatically uploads to Neon cloud.
+            <strong>Online sync:</strong> While internet is available, this app uploads local changes to Neon
+            and downloads newer cloud rows automatically (on startup, when reconnecting, and every 2 minutes).
+            Work still saves to local SQLite first, so the garage keeps running offline.
           </p>
         </CardContent>
       </Card>
@@ -213,7 +226,57 @@ export default function SettingsPage() {
             Create Backup Now
           </Button>
         </CardHeader>
-        <CardContent>
+        <CardContent className="space-y-6">
+          <div className="flex flex-col gap-4 rounded-lg border border-amber-500/30 bg-amber-500/5 p-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2 font-medium text-sm">
+                <CloudDownloadIcon className="size-4 text-primary" />
+                Migrate from Neon Cloud
+              </div>
+              <p className="text-xs text-muted-foreground leading-relaxed max-w-xl">
+                Replace this desktop app&apos;s local SQLite database with a full copy of the live Neon online database.
+                Use this to recover garage data onto this device. Local customers, invoices, and related records will be overwritten.
+              </p>
+            </div>
+            <AlertDialog>
+              <AlertDialogTrigger
+                render={
+                  <Button
+                    variant="outline"
+                    disabled={isMigrating || isSyncing || !cloudConfigured || !isOnline}
+                  >
+                    {isMigrating ? (
+                      <RefreshCwIcon className="size-4 animate-spin" />
+                    ) : (
+                      <CloudDownloadIcon className="size-4" />
+                    )}
+                    {isMigrating ? "Migrating..." : "Migrate from Neon"}
+                  </Button>
+                }
+              />
+              <AlertDialogContent>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>Migrate Neon data into this app?</AlertDialogTitle>
+                  <AlertDialogDescription>
+                    This downloads all customers, vehicles, invoices, expenses, users, and settings from
+                    the Neon cloud database into the local Electron SQLite database on this machine.
+                    Existing local business data will be replaced. Neon cloud data itself is not changed.
+                    Create a backup first if you may need the current local copy.
+                  </AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                  <AlertDialogCancel>Cancel</AlertDialogCancel>
+                  <AlertDialogAction
+                    onClick={() => migrateFromNeon()}
+                    disabled={isMigrating}
+                  >
+                    {isMigrating ? "Migrating..." : "Migrate from Neon"}
+                  </AlertDialogAction>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
+          </div>
+
           {isLoading || !data ? (
             <p className="text-sm text-muted-foreground">Loading backups…</p>
           ) : data.backups.length === 0 ? (
