@@ -107,6 +107,54 @@ function upsertSequence(table: string, maxId: number | null) {
   }
 }
 
+type PgClient = {
+  query: (text: string, params?: unknown[]) => Promise<{ rows: any[] }>;
+};
+
+/**
+ * Upsert a row that has both a numeric id PK and a secondary unique key
+ * (username / name). Local installs often seed the same login under a
+ * different id than Neon, which previously aborted the whole sync on
+ * users_username_key / *_name_key conflicts before any pull could run.
+ */
+async function pushUniqueKeyedRow(
+  client: PgClient,
+  opts: {
+    table: 'users' | 'expense_categories' | 'predefined_services';
+    id: number;
+    uniqueColumn: 'username' | 'name';
+    uniqueValue: string;
+    insertSql: string;
+    insertParams: unknown[];
+    updateByUniqueSql: string;
+    updateByUniqueParams: unknown[];
+  }
+): Promise<boolean> {
+  const byUnique = await client.query(
+    `SELECT id FROM ${opts.table} WHERE ${opts.uniqueColumn} = $1`,
+    [opts.uniqueValue]
+  );
+  if (byUnique.rows[0]) {
+    const cloudId = Number(byUnique.rows[0].id);
+    if (cloudId !== Number(opts.id)) {
+      await client.query(opts.updateByUniqueSql, opts.updateByUniqueParams);
+      return true;
+    }
+  }
+
+  const byId = await client.query(
+    `SELECT id, ${opts.uniqueColumn} AS unique_value FROM ${opts.table} WHERE id = $1`,
+    [opts.id]
+  );
+  if (byId.rows[0] && String(byId.rows[0].unique_value) !== String(opts.uniqueValue)) {
+    // This production id belongs to a different natural key — don't clobber it.
+    return false;
+  }
+
+  await client.query(opts.insertSql, opts.insertParams);
+  return true;
+}
+
 export async function syncWithCloud(): Promise<SyncResult> {
   if (isSyncing || isCloudMigrationInProgress()) {
     return {
@@ -154,50 +202,77 @@ export async function syncWithCloud(): Promise<SyncResult> {
         .prepare('SELECT id, username, password, role, created_at, updated_at FROM users')
         .all() as any[];
       for (const u of localUsers) {
-        await client.query(
-          `INSERT INTO users (id, username, password, role, created_at, updated_at)
-           VALUES ($1, $2, $3, $4, $5, $6)
-           ON CONFLICT (id) DO UPDATE SET
-             username = EXCLUDED.username,
-             password = EXCLUDED.password,
-             role = EXCLUDED.role,
-             updated_at = EXCLUDED.updated_at
-           WHERE users.updated_at IS NULL OR EXCLUDED.updated_at IS NULL OR EXCLUDED.updated_at >= users.updated_at`,
-          [u.id, u.username, u.password, u.role, u.created_at, u.updated_at || u.created_at]
-        );
-        pushedTotal++;
+        const updatedAt = u.updated_at || u.created_at;
+        const pushed = await pushUniqueKeyedRow(client, {
+          table: 'users',
+          id: Number(u.id),
+          uniqueColumn: 'username',
+          uniqueValue: u.username,
+          updateByUniqueSql: `UPDATE users SET password = $1, role = $2, updated_at = $3
+            WHERE username = $4
+              AND (updated_at IS NULL OR $3::timestamptz >= updated_at)`,
+          updateByUniqueParams: [u.password, u.role, updatedAt, u.username],
+          insertSql: `INSERT INTO users (id, username, password, role, created_at, updated_at)
+            VALUES ($1, $2, $3, $4, $5, $6)
+            ON CONFLICT (id) DO UPDATE SET
+              username = EXCLUDED.username,
+              password = EXCLUDED.password,
+              role = EXCLUDED.role,
+              updated_at = EXCLUDED.updated_at
+            WHERE users.updated_at IS NULL OR EXCLUDED.updated_at IS NULL OR EXCLUDED.updated_at >= users.updated_at`,
+          insertParams: [u.id, u.username, u.password, u.role, u.created_at, updatedAt],
+        });
+        if (pushed) pushedTotal++;
       }
 
       const localCategories = db
         .prepare('SELECT id, name, created_at, updated_at FROM expense_categories')
         .all() as any[];
       for (const cat of localCategories) {
-        await client.query(
-          `INSERT INTO expense_categories (id, name, created_at, updated_at)
-           VALUES ($1, $2, $3, $4)
-           ON CONFLICT (id) DO UPDATE SET
-             name = EXCLUDED.name,
-             updated_at = EXCLUDED.updated_at
-           WHERE expense_categories.updated_at IS NULL OR EXCLUDED.updated_at IS NULL OR EXCLUDED.updated_at >= expense_categories.updated_at`,
-          [cat.id, cat.name, cat.created_at, cat.updated_at || cat.created_at]
-        );
-        pushedTotal++;
+        const updatedAt = cat.updated_at || cat.created_at;
+        const pushed = await pushUniqueKeyedRow(client, {
+          table: 'expense_categories',
+          id: Number(cat.id),
+          uniqueColumn: 'name',
+          uniqueValue: cat.name,
+          updateByUniqueSql: `UPDATE expense_categories SET updated_at = $1
+            WHERE name = $2
+              AND (updated_at IS NULL OR $1::timestamptz >= updated_at)`,
+          updateByUniqueParams: [updatedAt, cat.name],
+          insertSql: `INSERT INTO expense_categories (id, name, created_at, updated_at)
+            VALUES ($1, $2, $3, $4)
+            ON CONFLICT (id) DO UPDATE SET
+              name = EXCLUDED.name,
+              updated_at = EXCLUDED.updated_at
+            WHERE expense_categories.updated_at IS NULL OR EXCLUDED.updated_at IS NULL OR EXCLUDED.updated_at >= expense_categories.updated_at`,
+          insertParams: [cat.id, cat.name, cat.created_at, updatedAt],
+        });
+        if (pushed) pushedTotal++;
       }
 
       const localServices = db
         .prepare('SELECT id, name, created_at, updated_at FROM predefined_services')
         .all() as any[];
       for (const s of localServices) {
-        await client.query(
-          `INSERT INTO predefined_services (id, name, created_at, updated_at)
-           VALUES ($1, $2, $3, $4)
-           ON CONFLICT (id) DO UPDATE SET
-             name = EXCLUDED.name,
-             updated_at = EXCLUDED.updated_at
-           WHERE predefined_services.updated_at IS NULL OR EXCLUDED.updated_at IS NULL OR EXCLUDED.updated_at >= predefined_services.updated_at`,
-          [s.id, s.name, s.created_at, s.updated_at || s.created_at]
-        );
-        pushedTotal++;
+        const updatedAt = s.updated_at || s.created_at;
+        const pushed = await pushUniqueKeyedRow(client, {
+          table: 'predefined_services',
+          id: Number(s.id),
+          uniqueColumn: 'name',
+          uniqueValue: s.name,
+          updateByUniqueSql: `UPDATE predefined_services SET updated_at = $1
+            WHERE name = $2
+              AND (updated_at IS NULL OR $1::timestamptz >= updated_at)`,
+          updateByUniqueParams: [updatedAt, s.name],
+          insertSql: `INSERT INTO predefined_services (id, name, created_at, updated_at)
+            VALUES ($1, $2, $3, $4)
+            ON CONFLICT (id) DO UPDATE SET
+              name = EXCLUDED.name,
+              updated_at = EXCLUDED.updated_at
+            WHERE predefined_services.updated_at IS NULL OR EXCLUDED.updated_at IS NULL OR EXCLUDED.updated_at >= predefined_services.updated_at`,
+          insertParams: [s.id, s.name, s.created_at, updatedAt],
+        });
+        if (pushed) pushedTotal++;
       }
 
       const localCustomers = db
@@ -430,7 +505,13 @@ export async function syncWithCloud(): Promise<SyncResult> {
             | { id: number }
             | undefined;
           if (byName && Number(byName.id) !== Number(ru.id)) {
-            db.prepare('DELETE FROM sessions WHERE user_id = ?').run(byName.id);
+            // Keep the browser logged in across id remaps — move the cookie's
+            // session to the production user id instead of deleting it (which
+            // caused /api/sync and the rest of the app to return 401).
+            db.prepare('UPDATE sessions SET user_id = ? WHERE user_id = ?').run(
+              Number(ru.id),
+              byName.id
+            );
             db.prepare('DELETE FROM users WHERE id = ?').run(byName.id);
           }
           upsertUser.run({

@@ -13,21 +13,12 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { PredefinedServiceSelect } from "@/components/predefined-service-select";
 import { formatCurrency } from "@/lib/format";
 import {
-  CHARGE_TYPE_LABELS,
   computeFormLineItemsTotal,
   defaultDiscountLine,
   defaultServiceLine,
-  type ChargeType,
   type FormLineItem,
 } from "@/lib/invoice-line-items";
 
@@ -38,8 +29,8 @@ const numberInputProps = {
 };
 
 /**
- * Invoice line-item editor with per-row charge type: Labor, Parts, or Both.
- * "Both" shows separate parts and labor amount fields; saved as two API rows.
+ * Invoice line-item editor. Service rows are description + amount only;
+ * Discount rows keep a badge so they stay distinct.
  */
 export function InvoiceItemsField<TFieldValues extends ItemsFormShape>({
   control,
@@ -65,21 +56,10 @@ export function InvoiceItemsField<TFieldValues extends ItemsFormShape>({
     | {
         [index: number]: {
           description?: { message?: string };
-          laborAmount?: { message?: string };
-          partAmount?: { message?: string };
           amount?: { message?: string };
         };
       }
     | undefined;
-
-  const handleChargeTypeChange = (index: number, chargeType: ChargeType) => {
-    itemsSetValue(`items.${index}.chargeType`, chargeType, { shouldValidate: true });
-    if (chargeType === "labor") {
-      itemsSetValue(`items.${index}.partAmount`, 0);
-    } else if (chargeType === "part") {
-      itemsSetValue(`items.${index}.laborAmount`, 0);
-    }
-  };
 
   return (
     <div className="space-y-3">
@@ -108,36 +88,13 @@ export function InvoiceItemsField<TFieldValues extends ItemsFormShape>({
       <div className="space-y-2">
         {fields.map((field, index) => {
           const row = items?.[index];
-          const isService = row?.kind === "service";
-          const chargeType = isService ? row.chargeType : null;
+          const isService = row?.kind !== "discount";
           const rowError = itemErrors?.[index];
 
           return (
             <div key={field.id} className="space-y-1">
               <div className="flex flex-wrap items-start gap-2">
-                {isService ? (
-                  <div className="w-28 shrink-0">
-                    <Select
-                      value={chargeType ?? "labor"}
-                      onValueChange={(val) => {
-                        if (val) handleChargeTypeChange(index, val as ChargeType);
-                      }}
-                    >
-                      <SelectTrigger className="w-full">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {(Object.entries(CHARGE_TYPE_LABELS) as [ChargeType, string][]).map(
-                          ([value, label]) => (
-                            <SelectItem key={value} value={value}>
-                              {label}
-                            </SelectItem>
-                          )
-                        )}
-                      </SelectContent>
-                    </Select>
-                  </div>
-                ) : (
+                {!isService && (
                   <Badge variant="secondary" className="mt-2 w-28 shrink-0 justify-center">
                     Discount
                   </Badge>
@@ -157,57 +114,15 @@ export function InvoiceItemsField<TFieldValues extends ItemsFormShape>({
                   )}
                 </div>
 
-                {isService && chargeType === "both" ? (
-                  <>
-                    <div className="w-28 shrink-0 space-y-1">
-                      <Input
-                        type="number"
-                        step="0.01"
-                        placeholder="Parts"
-                        aria-label="Parts amount"
-                        {...itemsRegister(`items.${index}.partAmount`, numberInputProps)}
-                      />
-                    </div>
-                    <div className="w-28 shrink-0 space-y-1">
-                      <Input
-                        type="number"
-                        step="0.01"
-                        placeholder="Labor"
-                        aria-label="Labor amount"
-                        {...itemsRegister(`items.${index}.laborAmount`, numberInputProps)}
-                      />
-                    </div>
-                  </>
-                ) : isService && chargeType === "part" ? (
-                  <div className="w-28 shrink-0">
-                    <Input
-                      type="number"
-                      step="0.01"
-                      placeholder="Parts"
-                      aria-label="Parts amount"
-                      {...itemsRegister(`items.${index}.partAmount`, numberInputProps)}
-                    />
-                  </div>
-                ) : isService ? (
-                  <div className="w-28 shrink-0">
-                    <Input
-                      type="number"
-                      step="0.01"
-                      placeholder="Labor"
-                      aria-label="Labor amount"
-                      {...itemsRegister(`items.${index}.laborAmount`, numberInputProps)}
-                    />
-                  </div>
-                ) : (
-                  <div className="w-28 shrink-0">
-                    <Input
-                      type="number"
-                      step="0.01"
-                      placeholder="0.00"
-                      {...itemsRegister(`items.${index}.amount`, numberInputProps)}
-                    />
-                  </div>
-                )}
+                <div className="w-28 shrink-0">
+                  <Input
+                    type="number"
+                    step="0.01"
+                    placeholder="0.00"
+                    aria-label={isService ? "Amount" : "Discount amount"}
+                    {...itemsRegister(`items.${index}.amount`, numberInputProps)}
+                  />
+                </div>
 
                 <Button
                   type="button"
@@ -221,15 +136,9 @@ export function InvoiceItemsField<TFieldValues extends ItemsFormShape>({
                 </Button>
               </div>
 
-              {(rowError?.description?.message ||
-                rowError?.laborAmount?.message ||
-                rowError?.partAmount?.message ||
-                rowError?.amount?.message) && (
+              {(rowError?.description?.message || rowError?.amount?.message) && (
                 <p className="pl-1 text-sm text-destructive">
-                  {rowError?.description?.message ||
-                    rowError?.laborAmount?.message ||
-                    rowError?.partAmount?.message ||
-                    rowError?.amount?.message}
+                  {rowError?.description?.message || rowError?.amount?.message}
                 </p>
               )}
             </div>

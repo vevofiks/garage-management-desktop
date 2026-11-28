@@ -209,7 +209,10 @@ export async function migrateFromCloud(): Promise<MigrateFromCloudResult> {
         for (const row of rows) {
           const existing = byUsername.get(row.username) as { id: number } | undefined;
           if (existing && Number(existing.id) !== Number(row.id)) {
-            db.prepare('DELETE FROM sessions WHERE user_id = ?').run(existing.id);
+            db.prepare('UPDATE sessions SET user_id = ? WHERE user_id = ?').run(
+              Number(row.id),
+              existing.id
+            );
             db.prepare('DELETE FROM users WHERE id = ?').run(existing.id);
           }
           stmt.run({

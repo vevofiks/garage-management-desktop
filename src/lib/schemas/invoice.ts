@@ -110,24 +110,11 @@ const formServiceLineSchema = z
   .object({
     kind: z.literal('service'),
     description: z.string().trim().min(1, 'Description is required').max(200),
-    chargeType: z.enum(['labor', 'part', 'both']),
-    laborAmount: z.number().nonnegative('Amount must be 0 or more'),
-    partAmount: z.number().nonnegative('Amount must be 0 or more'),
+    amount: z.number().nonnegative('Amount must be 0 or more'),
   })
-  .superRefine((row, ctx) => {
-    if (row.chargeType === 'labor' && row.laborAmount <= 0) {
-      ctx.addIssue({ code: 'custom', message: 'Enter labor amount', path: ['laborAmount'] });
-    }
-    if (row.chargeType === 'part' && row.partAmount <= 0) {
-      ctx.addIssue({ code: 'custom', message: 'Enter parts amount', path: ['partAmount'] });
-    }
-    if (row.chargeType === 'both' && row.laborAmount <= 0 && row.partAmount <= 0) {
-      ctx.addIssue({
-        code: 'custom',
-        message: 'Enter a parts or labor amount',
-        path: ['laborAmount'],
-      });
-    }
+  .refine((row) => row.amount > 0, {
+    message: 'Enter amount',
+    path: ['amount'],
   });
 
 const formDiscountLineSchema = z
@@ -150,8 +137,7 @@ const invoiceFormBaseSchema = createInvoiceBaseSchema.omit({ items: true }).exte
   items: z.array(formLineItemSchema).min(1, 'Add at least one line item'),
 });
 
-/** Invoice create/edit form — line items use charge-type rows that flatten to
- * part/labor API items on submit. */
+/** Invoice create/edit form — service rows flatten to labor API items on submit. */
 export const invoiceFormSchema = invoiceFormBaseSchema
   .refine(
     (data) =>

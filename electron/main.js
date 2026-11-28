@@ -695,7 +695,15 @@ ipcMain.handle('check-for-updates', async () => {
   try {
     const res = await autoUpdater.checkForUpdates();
     if (res && res.updateInfo) {
-      const isNewer = res.updateInfo.version !== app.getVersion();
+      let isNewer = false;
+      try {
+        // Prefer semver compare so rebuilt same-tag assets aren't treated as updates,
+        // and so 0.1.10 > 0.1.9 works correctly.
+        const semver = require('semver');
+        isNewer = semver.gt(String(res.updateInfo.version), String(app.getVersion()));
+      } catch (_) {
+        isNewer = String(res.updateInfo.version) !== String(app.getVersion());
+      }
       return {
         status: isNewer ? 'update-available' : 'latest',
         currentVersion: app.getVersion(),
