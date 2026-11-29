@@ -106,27 +106,18 @@ export const createInvoiceSchema = createInvoiceBaseSchema
 
 export type CreateInvoiceInput = z.infer<typeof createInvoiceSchema>;
 
-const formServiceLineSchema = z
-  .object({
-    kind: z.literal('service'),
-    description: z.string().trim().min(1, 'Description is required').max(200),
-    amount: z.number().nonnegative('Amount must be 0 or more'),
-  })
-  .refine((row) => row.amount > 0, {
-    message: 'Enter amount',
-    path: ['amount'],
-  });
+// Service amount may be 0 / left blank and filled in later.
+const formServiceLineSchema = z.object({
+  kind: z.literal('service'),
+  description: z.string().trim().min(1, 'Description is required').max(200),
+  amount: z.number().nonnegative('Amount must be 0 or more'),
+});
 
-const formDiscountLineSchema = z
-  .object({
-    kind: z.literal('discount'),
-    description: z.string().trim().min(1, 'Description is required').max(200),
-    amount: z.number().nonnegative('Amount must be 0 or more'),
-  })
-  .refine((row) => row.amount > 0, {
-    message: 'Enter discount amount',
-    path: ['amount'],
-  });
+const formDiscountLineSchema = z.object({
+  kind: z.literal('discount'),
+  description: z.string().trim().min(1, 'Description is required').max(200),
+  amount: z.number().nonnegative('Amount must be 0 or more'),
+});
 
 const formLineItemSchema = z.discriminatedUnion('kind', [
   formServiceLineSchema,
@@ -153,24 +144,24 @@ export const invoiceFormSchema = invoiceFormBaseSchema
     path: ['paid_amount'],
   })
   .superRefine((data, ctx) => {
-  const flat = flattenFormLineItems(data.items);
-  if (flat.length === 0) {
-    ctx.addIssue({
-      code: 'custom',
-      message: 'Add at least one line item with an amount',
-      path: ['items'],
-    });
-    return;
-  }
-  const total = computeInvoiceTotal(flat);
-  if (data.paid_amount > total) {
-    ctx.addIssue({
-      code: 'custom',
-      message: 'Amount paid cannot be more than the invoice total',
-      path: ['paid_amount'],
-    });
-  }
-});
+    const flat = flattenFormLineItems(data.items);
+    if (flat.length === 0) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Add at least one line item',
+        path: ['items'],
+      });
+      return;
+    }
+    const total = computeInvoiceTotal(flat);
+    if (data.paid_amount > total) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Amount paid cannot be more than the invoice total',
+        path: ['paid_amount'],
+      });
+    }
+  });
 
 export type InvoiceFormInput = z.infer<typeof invoiceFormSchema>;
 

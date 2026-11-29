@@ -4,6 +4,7 @@ import { createInvoiceSchema, normalizeCreateInvoiceInput } from '@/lib/schemas/
 import { computeInvoiceTotal, derivePaymentStatus } from '@/lib/invoice-totals';
 import { logAudit } from '@/lib/audit';
 import db from '@/lib/db';
+import { getNextInvoiceId, resetInvoiceIdSequence } from '@/lib/invoice-ids';
 
 export const GET = withErrorHandling(async (req) => {
   await requireUser();
@@ -72,7 +73,7 @@ export const GET = withErrorHandling(async (req) => {
        JOIN customers ON customers.id = invoices.customer_id
        LEFT JOIN vehicles ON vehicles.id = invoices.vehicle_id
        ${where}
-       ORDER BY invoices.service_date DESC, invoices.created_at DESC
+       ORDER BY invoices.id DESC
        LIMIT ? OFFSET ?`
     )
     .all(...params, pageSize, offset);
@@ -104,15 +105,17 @@ export const POST = withErrorHandling(async (req) => {
 
   const insertInvoice = db.prepare(
     `INSERT INTO invoices
-       (customer_id, vehicle_id, service_date, notes, total_amount, paid_amount, payment_status, payment_method, payment_method_note)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       (id, customer_id, vehicle_id, service_date, notes, total_amount, paid_amount, payment_status, payment_method, payment_method_note)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   );
   const insertInvoiceItem = db.prepare(
     'INSERT INTO invoice_items (invoice_id, description, type, amount) VALUES (?, ?, ?, ?)'
   );
 
   const createInvoice = db.transaction(() => {
-    const info = insertInvoice.run(
+    const invoiceId = getNextInvoiceId();
+    insertInvoice.run(
+      invoiceId,
       customer_id,
       vehicle_id,
       service_date,
@@ -123,8 +126,8 @@ export const POST = withErrorHandling(async (req) => {
       payment_method,
       payment_method_note || null
     );
-    const invoiceId = info.lastInsertRowid as number;
     for (const item of items) insertInvoiceItem.run(invoiceId, item.description, item.type, item.amount);
+    resetInvoiceIdSequence();
     return invoiceId;
   });
 

@@ -6,6 +6,7 @@
 import type { PoolClient } from 'pg';
 import db, { setSetting } from './db';
 import { getCloudDatabaseUrl, getCloudPool, testCloudConnection } from './cloud-db';
+import { resetInvoiceIdSequence } from './invoice-ids';
 
 export type MigrateTableCounts = {
   users: number;
@@ -497,6 +498,8 @@ export async function migrateFromCloud(): Promise<MigrateFromCloudResult> {
           pulled.settings++;
         }
       }
+
+      resetInvoiceIdSequence();
 
       const now = new Date().toISOString();
       setSetting('last_synced_at', now);

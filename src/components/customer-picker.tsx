@@ -110,6 +110,7 @@ export function CustomerPicker({
           </Button>
         </div>
         <CustomerForm
+          embedded
           submitLabel="Save & select customer"
           isSubmitting={createMutation.isPending}
           onSubmit={(data) => createMutation.mutate(data)}

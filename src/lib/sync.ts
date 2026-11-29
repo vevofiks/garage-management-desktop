@@ -14,6 +14,11 @@ import {
   resetCloudSchemaBootstrapFlag,
 } from './cloud-db';
 import { isCloudMigrationInProgress } from './migrate-from-cloud';
+import {
+  clearDeletedInvoices,
+  listDeletedInvoiceIds,
+  resetInvoiceIdSequence,
+} from './invoice-ids';
 
 export interface SyncResult {
   success: boolean;
@@ -196,6 +201,19 @@ export async function syncWithCloud(): Promise<SyncResult> {
       resetCloudSchemaBootstrapFlag();
       await bootstrapCloudDatabase(client);
       await client.query('BEGIN');
+
+      // Apply local invoice deletions to Neon first so INV numbers stay consistent
+      // and a deleted INV-021 is not pulled back down after sync.
+      // Tombstones are cleared only after COMMIT succeeds.
+      const deletedInvoiceIds = listDeletedInvoiceIds();
+      const deletedInvoiceIdSet = new Set(deletedInvoiceIds);
+      if (deletedInvoiceIds.length > 0) {
+        for (const invoiceId of deletedInvoiceIds) {
+          await client.query('DELETE FROM invoice_items WHERE invoice_id = $1', [invoiceId]);
+          await client.query('DELETE FROM invoices WHERE id = $1', [invoiceId]);
+          pushedTotal++;
+        }
+      }
 
       // PUSH local SQLite -> Neon
       const localUsers = db
@@ -481,6 +499,9 @@ export async function syncWithCloud(): Promise<SyncResult> {
       }
 
       await client.query('COMMIT');
+      if (deletedInvoiceIds.length > 0) {
+        clearDeletedInvoices(deletedInvoiceIds);
+      }
 
       // PULL Neon -> local SQLite (last-write-wins by updated_at)
       db.pragma('foreign_keys = OFF');
@@ -665,12 +686,17 @@ export async function syncWithCloud(): Promise<SyncResult> {
           updated_at = excluded.updated_at
       `);
       for (const ri of remoteInvoices) {
-        const local = db.prepare('SELECT id, updated_at FROM invoices WHERE id = ?').get(ri.id) as
+        const remoteId = Number(ri.id);
+        // Skip IDs deleted locally in this sync cycle (already removed from Neon).
+        if (deletedInvoiceIdSet.has(remoteId) && !db.prepare('SELECT id FROM invoices WHERE id = ?').get(remoteId)) {
+          continue;
+        }
+        const local = db.prepare('SELECT id, updated_at FROM invoices WHERE id = ?').get(remoteId) as
           | { id: number; updated_at?: string }
           | undefined;
         if (!local || isRemoteNewer(ri.updated_at, local.updated_at)) {
           upsertInvoice.run({
-            id: Number(ri.id),
+            id: remoteId,
             customer_id: Number(ri.customer_id),
             vehicle_id: ri.vehicle_id ? Number(ri.vehicle_id) : null,
             notes: ri.notes,
@@ -699,6 +725,10 @@ export async function syncWithCloud(): Promise<SyncResult> {
           updated_at = excluded.updated_at
       `);
       for (const ri of remoteItems) {
+        const invoiceId = Number(ri.invoice_id);
+        if (!db.prepare('SELECT id FROM invoices WHERE id = ?').get(invoiceId)) {
+          continue;
+        }
         const local = db
           .prepare('SELECT id, updated_at FROM invoice_items WHERE id = ?')
           .get(ri.id) as { id: number; updated_at?: string } | undefined;
@@ -707,7 +737,7 @@ export async function syncWithCloud(): Promise<SyncResult> {
           if (type === 'tax') type = 'labor';
           upsertItem.run({
             id: Number(ri.id),
-            invoice_id: Number(ri.invoice_id),
+            invoice_id: invoiceId,
             description: ri.description,
             type,
             amount: Number(ri.amount),
@@ -814,6 +844,8 @@ export async function syncWithCloud(): Promise<SyncResult> {
         };
         upsertSequence(table, maxRow.max_id);
       }
+      // Keep INV numbering contiguous after sync (reuse gaps on next create).
+      resetInvoiceIdSequence();
 
       db.pragma('foreign_keys = ON');
 

@@ -4,6 +4,7 @@ import { updateInvoiceSchema, createInvoiceSchema, normalizeCreateInvoiceInput }
 import { computeInvoiceTotal, derivePaymentStatus } from '@/lib/invoice-totals';
 import { logAudit } from '@/lib/audit';
 import db from '@/lib/db';
+import { recordDeletedInvoice, resetInvoiceIdSequence } from '@/lib/invoice-ids';
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -215,13 +216,17 @@ export const DELETE = withErrorHandling<Ctx>(async (req, { params }) => {
   const id = parseInt((await params).id, 10);
   if (Number.isNaN(id)) return badRequest('Invalid ID');
 
-  // invoice_items has no ON DELETE CASCADE (unlike service_items did) — it's
-  // owned by the invoice the same way, so clear its own rows first in the
-  // same transaction rather than adding a cascade for a path only this
-  // route needs.
+  // invoice_items has no ON DELETE CASCADE — clear line items first.
+  // Record a tombstone so cloud sync removes the same INV number on Neon,
+  // and reset the id sequence so the next invoice can reuse this number/gap.
   const deleteInvoice = db.transaction(() => {
     db.prepare('DELETE FROM invoice_items WHERE invoice_id = ?').run(id);
-    return db.prepare('DELETE FROM invoices WHERE id = ?').run(id);
+    const result = db.prepare('DELETE FROM invoices WHERE id = ?').run(id);
+    if (result.changes > 0) {
+      recordDeletedInvoice(id);
+      resetInvoiceIdSequence();
+    }
+    return result;
   });
 
   const result = deleteInvoice();

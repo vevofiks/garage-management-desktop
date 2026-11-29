@@ -36,19 +36,21 @@ export function defaultDiscountLine(): FormDiscountLineItem {
   };
 }
 
-/** Form rows → API/storage line items. Service rows always save as labor. */
+/** Form rows → API/storage line items. Service rows always save as labor.
+ * Amount may be 0 so a service can be added now and priced later. */
 export function flattenFormLineItems(items: FormLineItem[]): InvoiceItemFormData[] {
   const result: InvoiceItemFormData[] = [];
 
   for (const item of items) {
+    const description = item.description.trim();
+    if (!description) continue;
+
     if (item.kind === 'discount') {
-      result.push({ description: item.description, type: 'discount', amount: item.amount });
+      result.push({ description, type: 'discount', amount: item.amount });
       continue;
     }
 
-    if (item.amount > 0) {
-      result.push({ description: item.description, type: 'labor', amount: item.amount });
-    }
+    result.push({ description, type: 'labor', amount: item.amount });
   }
 
   return result;

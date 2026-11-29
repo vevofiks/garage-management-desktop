@@ -283,6 +283,14 @@ function bootstrapDatabase(db: SqliteDb) {
       value TEXT NOT NULL
     );
 
+    -- Tombstones for cloud sync (e.g. deleted invoice numbers must stay deleted on Neon)
+    CREATE TABLE IF NOT EXISTS deleted_records (
+      entity      TEXT NOT NULL,
+      record_id   INTEGER NOT NULL,
+      deleted_at  TEXT DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (entity, record_id)
+    );
+
     CREATE INDEX IF NOT EXISTS idx_customers_name ON customers(name);
     CREATE INDEX IF NOT EXISTS idx_customers_phone ON customers(phone);
     CREATE INDEX IF NOT EXISTS idx_customers_vehicle_number ON customers(vehicle_number);

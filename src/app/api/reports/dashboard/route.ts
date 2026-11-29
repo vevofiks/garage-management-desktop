@@ -75,7 +75,7 @@ export const GET = withErrorHandling(async () => {
        FROM invoices
        JOIN customers ON customers.id = invoices.customer_id
        LEFT JOIN vehicles ON vehicles.id = invoices.vehicle_id
-       ORDER BY invoices.service_date DESC, invoices.created_at DESC
+       ORDER BY invoices.id DESC
        LIMIT ?`
     )
     .all(RECENT_LIMIT);
@@ -91,7 +91,7 @@ export const GET = withErrorHandling(async () => {
        JOIN customers ON customers.id = invoices.customer_id
        LEFT JOIN vehicles ON vehicles.id = invoices.vehicle_id
        WHERE invoices.payment_method = 'credit' AND invoices.payment_status != 'paid'
-       ORDER BY invoices.service_date DESC, invoices.created_at DESC
+       ORDER BY invoices.id DESC
        LIMIT ?`
     )
     .all(RECENT_LIMIT);

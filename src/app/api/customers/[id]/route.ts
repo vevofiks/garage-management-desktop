@@ -36,7 +36,7 @@ export const GET = withErrorHandling<Ctx>(async (req, { params }) => {
        FROM invoices
        LEFT JOIN vehicles ON vehicles.id = invoices.vehicle_id
        WHERE invoices.customer_id = ?
-       ORDER BY invoices.service_date DESC, invoices.created_at DESC
+       ORDER BY invoices.id DESC
        LIMIT ?`
     )
     .all(id, HISTORY_LIMIT);

@@ -27,12 +27,15 @@ export function CustomerForm({
   isSubmitting,
   submitLabel,
   showVehiclesSection = true,
+  embedded = false,
 }: {
   defaultValues?: Partial<CustomerFormData>;
   onSubmit: (data: CustomerFormData) => void;
   isSubmitting: boolean;
   submitLabel: string;
   showVehiclesSection?: boolean;
+  /** Use a div instead of <form> when nested inside another form (e.g. invoice create). */
+  embedded?: boolean;
 }) {
   const {
     control,
@@ -71,8 +74,8 @@ export function CustomerForm({
     }
   };
 
-  return (
-    <form onSubmit={handleSubmit(onSubmit)} className="space-y-6">
+  const content = (
+    <>
       <div className="space-y-3">
         <Label>Customer type</Label>
         <div className="flex flex-wrap gap-2">
@@ -249,10 +252,26 @@ export function CustomerForm({
       )}
 
       <div className="flex justify-end pt-2">
-        <Button type="submit" disabled={isSubmitting}>
-          {isSubmitting ? "Saving…" : submitLabel}
-        </Button>
+        {embedded ? (
+          <Button type="button" disabled={isSubmitting} onClick={handleSubmit(onSubmit)}>
+            {isSubmitting ? "Saving…" : submitLabel}
+          </Button>
+        ) : (
+          <Button type="submit" disabled={isSubmitting}>
+            {isSubmitting ? "Saving…" : submitLabel}
+          </Button>
+        )}
       </div>
+    </>
+  );
+
+  if (embedded) {
+    return <div className="space-y-6">{content}</div>;
+  }
+
+  return (
+    <form onSubmit={handleSubmit(onSubmit)} className="space-y-6">
+      {content}
     </form>
   );
 }
