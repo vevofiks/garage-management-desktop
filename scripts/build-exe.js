@@ -1,6 +1,7 @@
 const { execSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
+const { assertTracedNext, directorySize, ensureSqliteRuntime, pruneStandalone } = require('./standalone-pack');
 
 const projectRoot = path.join(__dirname, '..');
 const copyOptions = { recursive: true, dereference: true };
@@ -75,20 +76,6 @@ if (fs.existsSync(envProductionFile)) {
   fs.copyFileSync(envProductionFile, path.join(standaloneDir, '.env.production'));
 }
 
-console.log('Ensuring complete Next.js runtime in standalone node_modules...');
-const srcNext = path.join(projectRoot, 'node_modules/next');
-const destNext = path.join(standaloneDir, 'node_modules/next');
-if (fs.existsSync(srcNext)) {
-  fs.cpSync(srcNext, destNext, copyOptions);
-}
-
-console.log('Ensuring prebuilt better-sqlite3 in standalone node_modules...');
-const srcBetterSqlite = path.join(projectRoot, 'node_modules/better-sqlite3');
-const destBetterSqlite = path.join(standaloneDir, 'node_modules/better-sqlite3');
-if (fs.existsSync(srcBetterSqlite)) {
-  fs.cpSync(srcBetterSqlite, destBetterSqlite, copyOptions);
-}
-
 console.log('Ensuring pg and dependencies in standalone node_modules...');
 const pgPackages = [
   'pg',
@@ -132,10 +119,15 @@ if (!fs.existsSync(path.join(standaloneDir, 'server.js'))) {
   process.exit(1);
 }
 
+assertTracedNext(standaloneDir);
+ensureSqliteRuntime(standaloneDir, path.join(projectRoot, 'node_modules'));
+pruneStandalone(standaloneDir);
+
 const bindingPath = path.join(standaloneDir, 'node_modules/better-sqlite3/build/Release');
-if (fs.existsSync(bindingPath)) {
-  const nodeFiles = fs.readdirSync(bindingPath).filter((f) => f.endsWith('.node'));
-  console.log(`Verified native sqlite binding: ${nodeFiles.join(', ')}`);
-}
+const nodeFiles = fs.existsSync(bindingPath)
+  ? fs.readdirSync(bindingPath).filter((f) => f.endsWith('.node'))
+  : [];
+console.log(`Verified native sqlite binding: ${nodeFiles.join(', ') || '(none)'}`);
+console.log(`Standalone payload: ${(directorySize(standaloneDir) / 1024 / 1024).toFixed(1)} MB`);
 
 console.log('Standalone server and assets verified. Ready for electron-builder.');

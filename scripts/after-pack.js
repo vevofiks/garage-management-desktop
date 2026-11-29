@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const { directorySize, ensureSqliteRuntime, pruneStandalone } = require('./standalone-pack');
 
 const copyOptions = { recursive: true, dereference: true };
 
@@ -21,19 +22,10 @@ exports.default = async function (context) {
     console.warn('[afterPack] Warning: .next/standalone/node_modules not found in project directory.');
   }
 
-  const rootNext = path.join(projectDir, 'node_modules/next');
-  const targetNext = path.join(targetNodeModules, 'next');
-  if (fs.existsSync(rootNext)) {
-    console.log('[afterPack] Ensuring complete next package in resources/standalone/node_modules/next...');
-    fs.cpSync(rootNext, targetNext, copyOptions);
-  }
-
-  const rootBetterSqlite = path.join(projectDir, 'node_modules/better-sqlite3');
-  const targetBetterSqlite = path.join(targetNodeModules, 'better-sqlite3');
-  if (fs.existsSync(rootBetterSqlite)) {
-    console.log('[afterPack] Ensuring prebuilt better-sqlite3 in resources/standalone/node_modules/better-sqlite3...');
-    fs.cpSync(rootBetterSqlite, targetBetterSqlite, copyOptions);
-  }
+  // electron-builder drops the standalone root node_modules during extraResources
+  // copy. The block above puts the traced modules back. Do not replace `next`
+  // with the full package from the project — that is the compiler and source maps.
+  ensureSqliteRuntime(standaloneDir, path.join(projectDir, 'node_modules'));
 
   const pgPackages = [
     'pg',
@@ -58,5 +50,8 @@ exports.default = async function (context) {
     }
   }
 
+  pruneStandalone(standaloneDir);
+  const payloadMb = (directorySize(standaloneDir) / 1024 / 1024).toFixed(1);
+  console.log(`[afterPack] Standalone payload in the package: ${payloadMb} MB`);
   console.log('[afterPack] afterPack hook completed successfully.');
 };

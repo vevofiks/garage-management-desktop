@@ -31,6 +31,8 @@
       "output": "dist"
     },
     "afterPack": "./scripts/after-pack.js",
+    "compression": "maximum",
+    "electronLanguages": ["en"],
     "asar": true,
     "asarUnpack": [
       "**/*.node",

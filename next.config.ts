@@ -14,7 +14,15 @@ const nextConfig: NextConfig = {
   // tokens. db.ts's filesystem access makes the tracer copy it into the standalone build,
   // and from there into the installer, unless it is excluded here.
   outputFileTracingExcludes: {
-    '*': ['./dist/**', './data/**'],
+    '*': [
+      './dist/**',
+      './data/**',
+      // Source maps, docs, and the SQLite compile tree are not used at runtime.
+      './node_modules/next/dist/**/*.map',
+      './node_modules/next/dist/docs/**',
+      './node_modules/better-sqlite3/deps/**',
+      './node_modules/better-sqlite3/src/**',
+    ],
   },
 };
 
