@@ -48,8 +48,9 @@ export function CustomerListCell({
   return <span className="font-medium">{formatCustomerListName(name, customerType)}</span>;
 }
 
+const VEHICLE_LIST_VISIBLE = 2;
+
 export function CustomerVehicleListCell({
-  customerType,
   vehicleSummary,
 }: {
   customerType?: CustomerType | null;
@@ -59,17 +60,22 @@ export function CustomerVehicleListCell({
 
   if (lines.length === 0) return <span className="text-muted-foreground">—</span>;
 
-  if (customerType === 'company') {
-    return (
-      <div className="space-y-1 text-xs leading-relaxed">
-        {lines.map((line) => (
-          <div key={line}>{line}</div>
-        ))}
-      </div>
-    );
-  }
+  const visible = lines.slice(0, VEHICLE_LIST_VISIBLE);
+  const hiddenCount = lines.length - visible.length;
+  const fullTitle = lines.join('\n');
 
-  return <span>{vehicleSummary}</span>;
+  return (
+    <div className="max-w-[16rem]" title={fullTitle}>
+      <div className="truncate text-sm leading-snug">
+        {visible.join(', ')}
+        {hiddenCount > 0 && (
+          <span className="text-muted-foreground">
+            {visible.length > 0 ? ', ' : ''}… +{hiddenCount} more
+          </span>
+        )}
+      </div>
+    </div>
+  );
 }
 
 export function InvoiceCustomerCell(props: InvoiceCustomerContext) {

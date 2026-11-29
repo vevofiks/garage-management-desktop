@@ -1,6 +1,6 @@
 const fs = require('fs');
 const path = require('path');
-const { directorySize, ensureSqliteRuntime, pruneStandalone } = require('./standalone-pack');
+const { copyMissingNextRequires, directorySize, ensureSqliteRuntime, pruneStandalone } = require('./standalone-pack');
 
 const copyOptions = { recursive: true, dereference: true };
 
@@ -25,6 +25,7 @@ exports.default = async function (context) {
   // electron-builder drops the standalone root node_modules during extraResources
   // copy. The block above puts the traced modules back. Do not replace `next`
   // with the full package from the project — that is the compiler and source maps.
+  copyMissingNextRequires(standaloneDir, path.join(projectDir, 'node_modules'));
   ensureSqliteRuntime(standaloneDir, path.join(projectDir, 'node_modules'));
 
   const pgPackages = [

@@ -90,16 +90,16 @@ export default function CustomersPage() {
         className="max-w-sm"
       />
 
-      <div className="rounded-md border">
+      <div className="overflow-x-auto rounded-md border">
         <Table>
           <TableHeader>
             <TableRow>
               <TableHead className="w-12">#</TableHead>
-              <TableHead>Name</TableHead>
-              <TableHead>Type</TableHead>
-              <TableHead>Phone</TableHead>
-              <TableHead>Drivers / Vehicles</TableHead>
-              <TableHead>Added</TableHead>
+              <TableHead className="min-w-[8rem]">Name</TableHead>
+              <TableHead className="w-28">Type</TableHead>
+              <TableHead className="w-36">Phone</TableHead>
+              <TableHead className="min-w-[14rem] max-w-md">Drivers / Vehicles</TableHead>
+              <TableHead className="w-28">Added</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -148,7 +148,7 @@ export default function CustomersPage() {
                       customer.phone || "—"
                     )}
                   </TableCell>
-                  <TableCell>
+                  <TableCell className="max-w-md align-top">
                     <CustomerVehicleListCell
                       customerType={customer.customer_type}
                       vehicleSummary={customer.vehicle_numbers}

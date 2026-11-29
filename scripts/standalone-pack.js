@@ -69,6 +69,89 @@ function assertTracedNext(standaloneDir) {
   console.log('Using traced Next.js runtime (the full next package is not packaged).');
 }
 
+function walkJsFiles(dir, acc = []) {
+  if (!fs.existsSync(dir)) return acc;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const entryPath = path.join(dir, entry.name);
+    if (entry.isDirectory()) walkJsFiles(entryPath, acc);
+    else if (entry.name.endsWith('.js')) acc.push(entryPath);
+  }
+  return acc;
+}
+
+function nextModuleIsPresent(destNext, spec) {
+  return (
+    fs.existsSync(path.join(destNext, spec)) ||
+    fs.existsSync(path.join(destNext, spec + '.js')) ||
+    fs.existsSync(path.join(destNext, spec, 'index.js'))
+  );
+}
+
+function locateNextModule(srcNext, spec) {
+  const direct = path.join(srcNext, spec);
+  if (fs.existsSync(direct) && fs.statSync(direct).isFile()) {
+    return { from: direct, destRel: spec, directory: false };
+  }
+  const withJs = direct + '.js';
+  if (fs.existsSync(withJs) && fs.statSync(withJs).isFile()) {
+    return { from: withJs, destRel: spec + '.js', directory: false };
+  }
+  if (fs.existsSync(path.join(direct, 'index.js')) || fs.existsSync(path.join(direct, 'package.json'))) {
+    return { from: direct, destRel: spec, directory: true };
+  }
+  return null;
+}
+
+// Turbopack externalizes route/page runtimes as require("next/dist/compiled/...")
+// inside the built server chunks. The file tracer does not follow those, so API
+// routes crash with "Cannot find module ...app-route-turbo.runtime.prod.js".
+// Copy only the modules the built server actually requires.
+function copyMissingNextRequires(standaloneDir, projectNodeModules) {
+  const srcNext = path.join(projectNodeModules, 'next');
+  const destNext = path.join(standaloneDir, 'node_modules', 'next');
+  if (!fs.existsSync(srcNext) || !fs.existsSync(destNext)) return;
+  const requirePattern = /require\("next\/([^"]+)"\)/g;
+  const copied = [];
+
+  for (let pass = 0; pass < 4; pass++) {
+    const specs = new Set();
+    for (const file of walkJsFiles(standaloneDir)) {
+      const source = fs.readFileSync(file, 'utf8');
+      requirePattern.lastIndex = 0;
+      let match;
+      while ((match = requirePattern.exec(source))) {
+        if (!match[1].includes('..')) specs.add(match[1]);
+      }
+    }
+    let added = 0;
+    for (const spec of specs) {
+      if (nextModuleIsPresent(destNext, spec)) continue;
+      const located = locateNextModule(srcNext, spec);
+      if (!located) continue;
+      const dest = path.join(destNext, located.destRel);
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      if (located.directory) {
+        fs.cpSync(located.from, dest, {
+          ...copyOptions,
+          filter: (sourcePath) => !sourcePath.endsWith('.map'),
+        });
+      } else {
+        fs.copyFileSync(located.from, dest);
+      }
+      copied.push(spec);
+      added++;
+    }
+    if (added === 0) break;
+  }
+
+  if (copied.length > 0) {
+    console.log(`Copied ${copied.length} Next runtime modules the tracer missed:`);
+    copied.forEach((spec) => console.log('  ' + spec));
+  } else {
+    console.log('Traced Next runtime already includes every required module.');
+  }
+}
+
 function pruneStandalone(standaloneDir) {
   const walk = (dir, parentName) => {
     if (!fs.existsSync(dir)) return;
@@ -101,6 +184,7 @@ function directorySize(dir) {
 
 module.exports = {
   assertTracedNext,
+  copyMissingNextRequires,
   directorySize,
   ensureSqliteRuntime,
   pruneStandalone,

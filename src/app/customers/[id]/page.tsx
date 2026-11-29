@@ -7,7 +7,7 @@ import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { PencilIcon, TrashIcon, PlusIcon } from "lucide-react";
+import { PencilIcon, TrashIcon, PlusIcon, FileTextIcon } from "lucide-react";
 import { apiClient, ApiError } from "@/lib/api-client";
 import { queryKeys } from "@/lib/query-keys";
 import { formatCurrency, formatDate, formatDateOnly } from "@/lib/format";
@@ -226,6 +226,15 @@ export default function CustomerDetailPage({ params }: { params: Promise<{ id: s
         backLabel="Back to customers"
         actions={
           <>
+            <Button
+              variant="outline"
+              nativeButton={false}
+              render={
+                <Link href={`/invoices/statement?customer_id=${id}`}>
+                  <FileTextIcon className="size-4" /> Statement
+                </Link>
+              }
+            />
             <Button
               variant="outline"
               nativeButton={false}

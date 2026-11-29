@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
+import { FileTextIcon } from "lucide-react";
 import { apiClient, ApiError } from "@/lib/api-client";
 import { queryKeys } from "@/lib/query-keys";
 import { formatCurrency, formatDateOnly, formatVehicleShort } from "@/lib/format";
@@ -127,7 +128,18 @@ export default function InvoicesPage() {
       <PageHeader
         title="Invoices"
         actions={
-          <Button nativeButton={false} render={<Link href="/invoices/new">New Invoice</Link>} />
+          <div className="flex items-center gap-2">
+            <Button
+              variant="outline"
+              nativeButton={false}
+              render={
+                <Link href="/invoices/statement">
+                  <FileTextIcon className="size-4" /> Monthly Statement
+                </Link>
+              }
+            />
+            <Button nativeButton={false} render={<Link href="/invoices/new">New Invoice</Link>} />
+          </div>
         }
       />
 

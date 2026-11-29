@@ -21,11 +21,13 @@ import {
   UserCogIcon,
   BarChart3Icon,
   SettingsIcon,
+  FileTextIcon,
 } from "lucide-react";
 
 const NAV_ITEMS = [
   { href: "/", label: "Dashboard", icon: LayoutDashboardIcon },
   { href: "/invoices", label: "Invoices", icon: ReceiptIcon },
+  { href: "/invoices/statement", label: "Statement", icon: FileTextIcon },
   { href: "/customers", label: "Customers", icon: UsersIcon },
   { href: "/expenses", label: "Expenses", icon: WalletIcon },
   { href: "/analytics", label: "Analytics", icon: BarChart3Icon },
@@ -114,7 +116,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   // Staff's portal is Customers + Billing + Expenses; admin is unrestricted.
   const visibleNavItems = NAV_ITEMS.filter((item) => {
     if (user?.role === "admin") return true;
-    return item.href === "/customers" || item.href === "/invoices" || item.href === "/expenses";
+    return (
+      item.href === "/customers" ||
+      item.href === "/invoices" ||
+      item.href === "/invoices/statement" ||
+      item.href === "/expenses"
+    );
   });
 
   return (

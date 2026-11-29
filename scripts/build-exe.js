@@ -1,7 +1,7 @@
 const { execSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
-const { assertTracedNext, directorySize, ensureSqliteRuntime, pruneStandalone } = require('./standalone-pack');
+const { assertTracedNext, copyMissingNextRequires, directorySize, ensureSqliteRuntime, pruneStandalone } = require('./standalone-pack');
 
 const projectRoot = path.join(__dirname, '..');
 const copyOptions = { recursive: true, dereference: true };
@@ -120,6 +120,7 @@ if (!fs.existsSync(path.join(standaloneDir, 'server.js'))) {
 }
 
 assertTracedNext(standaloneDir);
+copyMissingNextRequires(standaloneDir, path.join(projectRoot, 'node_modules'));
 ensureSqliteRuntime(standaloneDir, path.join(projectRoot, 'node_modules'));
 pruneStandalone(standaloneDir);
 
