@@ -665,17 +665,58 @@ ipcMain.handle('download-invoice', (event, payload = {}) =>
 
 // Auto-updater setup and IPC Handlers
 let autoUpdater = null;
+let updateCheckInFlight = false;
+let updateDownloadInFlight = false;
+
+function sendUpdateEvent(channel, payload) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send(channel, payload);
+  }
+}
+
 try {
   autoUpdater = require('electron-updater').autoUpdater;
+  autoUpdater.logger = {
+    info: (...args) => log('[UPDATER]', ...args),
+    warn: (...args) => log('[UPDATER][WARN]', ...args),
+    error: (...args) => log('[UPDATER][ERROR]', ...args),
+    debug: (...args) => log('[UPDATER][DEBUG]', ...args),
+  };
   autoUpdater.autoDownload = false;
   autoUpdater.autoInstallOnAppQuit = true;
 
+  autoUpdater.on('checking-for-update', () => {
+    log('[UPDATER] Checking for updates… currentVersion=' + app.getVersion());
+  });
+
+  autoUpdater.on('update-available', (info) => {
+    log('[UPDATER] Update available:', info && info.version);
+  });
+
+  autoUpdater.on('update-not-available', (info) => {
+    log('[UPDATER] Already on latest version:', info && info.version);
+  });
+
   autoUpdater.on('download-progress', (progressObj) => {
-    mainWindow?.webContents.send('update-progress', Math.round(progressObj.percent || 0));
+    sendUpdateEvent('update-progress', Math.round(progressObj.percent || 0));
   });
 
   autoUpdater.on('update-downloaded', (info) => {
-    mainWindow?.webContents.send('update-downloaded', info);
+    updateDownloadInFlight = false;
+    log('[UPDATER] Update downloaded:', info && info.version);
+    sendUpdateEvent('update-downloaded', info);
+  });
+
+  autoUpdater.on('error', (err) => {
+    const handledByIpc = updateCheckInFlight || updateDownloadInFlight;
+    updateDownloadInFlight = false;
+    const message = (err && err.message) || String(err);
+    log('[UPDATER][ERROR]', err && err.stack ? err.stack : message);
+    // check-for-updates and download-update return { status: 'error', message } via IPC;
+    // only push update-error for errors outside an active IPC request.
+    if (!handledByIpc) {
+      sendUpdateEvent('update-error', message);
+    }
   });
 } catch (e) {
   log('AutoUpdater setup warning:', e.message);
@@ -692,46 +733,75 @@ ipcMain.handle('check-for-updates', async () => {
   if (!autoUpdater) {
     return { status: 'error', currentVersion: app.getVersion(), message: 'Auto-updater is not configured.' };
   }
+  updateCheckInFlight = true;
   try {
     const res = await autoUpdater.checkForUpdates();
     if (res && res.updateInfo) {
+      const currentVersion = String(app.getVersion());
+      const latestVersion = String(res.updateInfo.version);
       let isNewer = false;
       try {
         // Prefer semver compare so rebuilt same-tag assets aren't treated as updates,
         // and so 0.1.10 > 0.1.9 works correctly.
         const semver = require('semver');
-        isNewer = semver.gt(String(res.updateInfo.version), String(app.getVersion()));
+        if (semver.valid(latestVersion) && semver.valid(currentVersion)) {
+          isNewer = semver.gt(latestVersion, currentVersion);
+        } else {
+          isNewer = latestVersion !== currentVersion;
+        }
       } catch (_) {
-        isNewer = String(res.updateInfo.version) !== String(app.getVersion());
+        isNewer = latestVersion !== currentVersion;
       }
+      log(
+        `[UPDATER] Compare result: current=${currentVersion}, latest=${latestVersion}, isNewer=${isNewer}`
+      );
       return {
         status: isNewer ? 'update-available' : 'latest',
-        currentVersion: app.getVersion(),
-        latestVersion: res.updateInfo.version,
+        currentVersion,
+        latestVersion,
         updateInfo: res.updateInfo,
       };
     }
     return { status: 'latest', currentVersion: app.getVersion() };
   } catch (err) {
-    log('Check for updates error:', err && err.message);
-    return { status: 'error', currentVersion: app.getVersion(), message: err.message };
+    const message = (err && err.message) || String(err);
+    log('[UPDATER] Check for updates error:', err && err.stack ? err.stack : message);
+    return { status: 'error', currentVersion: app.getVersion(), message };
+  } finally {
+    updateCheckInFlight = false;
   }
 });
 
 ipcMain.handle('download-update', async () => {
   if (!autoUpdater) return { status: 'error', message: 'Auto-updater not available' };
+  if (updateDownloadInFlight) return { status: 'downloading' };
+  updateDownloadInFlight = true;
   try {
+    log('[UPDATER] Starting update download…');
     await autoUpdater.downloadUpdate();
-    return { status: 'downloading' };
+    return { status: 'downloaded' };
   } catch (err) {
-    return { status: 'error', message: err.message };
+    updateDownloadInFlight = false;
+    const message = (err && err.message) || String(err);
+    log('[UPDATER] Download update error:', err && err.stack ? err.stack : message);
+    return { status: 'error', message };
   }
 });
 
 ipcMain.handle('install-update', () => {
-  if (autoUpdater) {
-    autoUpdater.quitAndInstall();
+  if (!autoUpdater) return;
+  log('[UPDATER] Installing downloaded update and restarting…');
+  // Stop the Next.js utility process explicitly so it cannot hold file locks in
+  // resources/standalone while NSIS replaces the app files on Windows.
+  if (serverProcess) {
+    try {
+      serverProcess.kill();
+    } catch (e) {
+      log('[UPDATER] Failed to stop serverProcess before install:', e && e.message);
+    }
+    serverProcess = null;
   }
+  autoUpdater.quitAndInstall(false, true);
 });
 
 app.whenReady().then(createWindow);

@@ -38,6 +38,20 @@ jobs:
         shell: bash
         run: echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
 
+      - name: Check if release already exists
+        id: release_check
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v${{ steps.pkg.outputs.version }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "::warning::Release $TAG already exists. Skipping release publish — bump package.json version to ship an auto-update."
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Build Next.js & Electron Package
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -56,6 +70,7 @@ jobs:
           retention-days: 14
 
       - name: Create GitHub Release
+        if: steps.release_check.outputs.exists == 'false'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.pkg.outputs.version }}
@@ -64,7 +79,7 @@ jobs:
           prerelease: false
           generate_release_notes: true
           files: |
-            dist/babuawamirautogarage.exe
+            dist/*.exe
             dist/latest.yml
             dist/*.blockmap
         env:

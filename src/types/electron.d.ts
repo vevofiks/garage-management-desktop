@@ -49,6 +49,7 @@ export interface ElectronAPI {
   installUpdate?: () => Promise<void> | void;
   onUpdateProgress?: (callback: (percent: number) => void) => () => void;
   onUpdateDownloaded?: (callback: (info: any) => void) => () => void;
+  onUpdateError?: (callback: (message: string) => void) => () => void;
 }
 
 declare global {

@@ -47,14 +47,28 @@ export function AppUpdateCard() {
     if (window.electronAPI?.onUpdateDownloaded) {
       unsubDownloaded = window.electronAPI.onUpdateDownloaded(() => {
         setDownloading(false);
+        setProgress(100);
         setIsReadyToInstall(true);
         toast.success("Update downloaded! Click 'Restart & Install' to apply.");
+      });
+    }
+
+    // Subscribe to updater errors so async download failures never leave the UI stuck
+    let unsubError: (() => void) | undefined;
+    if (window.electronAPI?.onUpdateError) {
+      unsubError = window.electronAPI.onUpdateError((message: string) => {
+        setChecking(false);
+        setDownloading(false);
+        setProgress(0);
+        setStatusMessage(message || "Update failed");
+        toast.error(message || "Update failed");
       });
     }
 
     return () => {
       if (unsubProgress) unsubProgress();
       if (unsubDownloaded) unsubDownloaded();
+      if (unsubError) unsubError();
     };
   }, []);
 
@@ -94,15 +108,19 @@ export function AppUpdateCard() {
     if (!window.electronAPI?.downloadUpdate) return;
     setDownloading(true);
     setProgress(0);
+    setStatusMessage("");
     try {
       const res = await window.electronAPI.downloadUpdate();
       if (res?.status === "error") {
         setDownloading(false);
+        setStatusMessage(res.message || "Download failed");
         toast.error(res.message || "Download failed");
       }
     } catch (err: any) {
       setDownloading(false);
-      toast.error(err.message || "Download failed");
+      const message = err?.message || "Download failed";
+      setStatusMessage(message);
+      toast.error(message);
     }
   };
 

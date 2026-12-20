@@ -1,6 +1,6 @@
 {
   "name": "garage-management-system",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "private": true,
   "description": "Babu Awamir Auto Garage Management System",
   "author": "Vevofiks Solutions",
@@ -62,13 +62,13 @@
       "target": "nsis",
       "icon": "public/app-logo.png",
       "executableName": "babuawamirautogarage",
-      "artifactName": "babuawamirautogarage.${ext}"
+      "artifactName": "babuawamirautogarage-${version}.${ext}"
     },
     "nsis": {
       "oneClick": false,
       "perMachine": false,
       "allowToChangeInstallationDirectory": true,
-      "artifactName": "babuawamirautogarage.${ext}"
+      "artifactName": "babuawamirautogarage-${version}.${ext}"
     }
   },
   "dependencies": {
